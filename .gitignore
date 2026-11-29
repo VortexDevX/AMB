@@ -136,25 +136,34 @@ dmypy.json
 .DS_Store
 Thumbs.db
 
-# Large data files
-datasets/organized/base/
-datasets/organized/bridge/
-datasets/organized/cabin/
-datasets/organized/castle/
-datasets/organized/church/
-datasets/organized/fantasy/
-datasets/organized/farm/
-datasets/organized/house/
-datasets/organized/medieval/
-datasets/organized/misc/
-datasets/organized/modern/
-datasets/organized/ship/
-datasets/organized/statue/
-datasets/organized/tower/
-datasets/organized/wall/
+# Large data files & raw schematics (keep local datasets outside git history)
+Scrapper/schematics/
+Scrapper/schem/
+*.schematic
+*.schem
+*.litematic
+*.nbt
+!tests/fixtures/**
+
+datasets/organized/*/
+datasets/_invalid/
 *.npz
 *.zip
 
-# Overfit test checkpoints
-checkpoints/overfit_test/
+# Checkpoints, model weights, and archived binaries
+checkpoints/
+archive/v1/checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
 
+# Generated visualizations / test outputs / Phase 1 audit caches
+test/output/
+outputs/
+data_v2/
+*.egg-info/
+src/*.egg-info/
+
+# Local agent workspace
+.agents/

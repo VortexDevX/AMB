@@ -1,0 +1,3 @@
+AMB V2 Phase 2 — Running Final Verification Suite
+
+Updated the Tier-3 weight-normalization assertion in tests/test_phase2.py and launched the full pytest suite, Phase 2 benchmark, sample CLI generations, and git status check before committing/pushing Phase 2 cleanly and finalizing the Phase 3 experimental plan.

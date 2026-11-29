@@ -1,0 +1,45 @@
+{
+  "count": 10,
+  "files": {
+    "checkpoints/best.pt": {
+      "size": 3417521,
+      "sha256": "7a1bc2bc71d96ddc06810e56e8d760cbfa9c06fd8581b828523859c2115cf03e"
+    },
+    "checkpoints/stage1.pt": {
+      "size": 3417565,
+      "sha256": "269c78f8905adf7f668485e2cecfe223c66fddfc47ce2e69303cae433402ddbc"
+    },
+    "checkpoints/stage2.pt": {
+      "size": 3417565,
+      "sha256": "05d709b720b54d433d0bdf303d3fe788187afbe5bc939e48af50ea9500b8a386"
+    },
+    "checkpoints/stage3.pt": {
+      "size": 3417565,
+      "sha256": "b8639eddf14288242da2476f02801512bbfbf216ab5d157e1eb091d73a043a15"
+    },
+    "checkpoints/stage4.pt": {
+      "size": 3417565,
+      "sha256": "e5c872359ab2f38c393e04c14237a8219160edfe7eea5ca1bb40145a5300a5b1"
+    },
+    "amb/checkpoints/best.pt": {
+      "size": 3417521,
+      "sha256": "7a1bc2bc71d96ddc06810e56e8d760cbfa9c06fd8581b828523859c2115cf03e"
+    },
+    "amb/checkpoints/stage1.pt": {
+      "size": 3417565,
+      "sha256": "269c78f8905adf7f668485e2cecfe223c66fddfc47ce2e69303cae433402ddbc"
+    },
+    "amb/checkpoints/stage2.pt": {
+      "size": 3417565,
+      "sha256": "05d709b720b54d433d0bdf303d3fe788187afbe5bc939e48af50ea9500b8a386"
+    },
+    "amb/checkpoints/stage3.pt": {
+      "size": 3417565,
+      "sha256": "b8639eddf14288242da2476f02801512bbfbf216ab5d157e1eb091d73a043a15"
+    },
+    "amb/checkpoints/stage4.pt": {
+      "size": 3417565,
+      "sha256": "e5c872359ab2f38c393e04c14237a8219160edfe7eea5ca1bb40145a5300a5b1"
+    }
+  }
+}

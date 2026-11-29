@@ -87,25 +87,22 @@ Docs and prompts capture problem framing and experiment direction.
 ## Quick Start
 
 ```bash
-cd amb
 pip install -r requirements.txt
-python -m pytest ../test
+python -m pytest -q
 ```
 
 ## Project Structure
 
-- amb/ - package source
-- amb/data/ - dataset and preprocessing tools
-- amb/models/ - model architecture pieces
-- amb/training/ - training code and losses
-- docs/ - research notes
-- test/ - tests and visualization helpers
+- `src/amb/` - canonical Python package (`data`, `models`, `training`, `inference`)
+- `tests/` - automated test suite (`python -m pytest -q`)
+- `docs/` - V2 architecture, roadmap, progress log, and audit notes
+- `archive/v1/` - preserved V1 checkpoints, Kaggle notebooks, and legacy test utilities
+- `Scrapper/` & `datasets/` - local schematic corpus and organization metadata
 
 ## Notes
 
-- ML architecture was not changed.
-- Notebook content was not rewritten.
-- Large checkpoints and datasets should stay ignored unless intentionally versioned.
+- V2 architecture, roadmap, and progress are tracked in [docs/ARCHITECTURE_V2.md](docs/ARCHITECTURE_V2.md), [docs/ROADMAP_V2.md](docs/ROADMAP_V2.md), and [docs/PROGRESS_V2.md](docs/PROGRESS_V2.md).
+- Large checkpoints, raw schematics, and local datasets stay untracked outside Git history.
 
 ---
 

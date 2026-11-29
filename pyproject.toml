@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amb"
+version = "0.2.0"
+description = "Autonomous Minecraft Builder"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.21.0",
+    "torch>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+io = ["nbtlib", "litemapy"]
+viz = ["matplotlib"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
