@@ -271,6 +271,22 @@ def _apply_voxel_diffs(
             pal_list.append(target_state)
         blocks[ed.x, ed.y, ed.z] = state_to_idx[target_state]
 
+    # Compact unused palette entries when reverting so exact palette parity holds
+    if reverse:
+        used = {int(i) for i in np.unique(blocks)} | {0}
+        if len(used) < len(pal_list):
+            remap: dict[int, int] = {}
+            compact_pal: list[str] = []
+            for idx, st in enumerate(pal_list):
+                if idx in used:
+                    remap[idx] = len(compact_pal)
+                    compact_pal.append(st)
+            vec = np.empty_like(blocks)
+            for old_i, new_i in remap.items():
+                vec[blocks == old_i] = new_i
+            blocks = vec
+            pal_list = compact_pal
+
     # Rebuild paired door groups consistently after edits
     from .ingest import _detect_multi_blocks
 

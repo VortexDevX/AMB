@@ -17,6 +17,7 @@ from .curate import AuditConfig, run_audit
 from .eval import run_phase2_benchmark
 from .export import (
     export_build_json,
+    export_litematic,
     export_mcfunction,
     export_sponge_schem,
     render_construction_sequence,
@@ -46,24 +47,46 @@ def build_parser() -> argparse.ArgumentParser:
     audit_p.add_argument("--no-save-npz", action="store_true", help="Do not cache trimmed CanonicalStructure .npz files")
     audit_p.add_argument("--no-renders", action="store_true", help="Skip matplotlib contact-sheet rendering")
 
-    # Phase 2: generate (strictly independent modes)
+    # Phase 2/4A: generate (strictly independent modes)
     gen_p = sub.add_parser(
         "generate",
         help="Generate, validate, plan, replay, visualize, and export a structure cleanly in one mode.",
     )
-    gen_p.add_argument("--mode", choices=("procedural", "retrieval"), required=True)
-    gen_p.add_argument("--archetype", choices=("house", "tower", "pavilion", "bridge", "any"), default="house")
+    gen_p.add_argument("--mode", choices=("procedural", "retrieval", "ml"), required=True)
+    gen_p.add_argument(
+        "--archetype",
+        choices=(
+            "house",
+            "tower",
+            "pavilion",
+            "bridge",
+            "rect",
+            "l_shape",
+            "t_shape",
+            "courtyard",
+            "setback",
+            "open_pavilion",
+            "any",
+        ),
+        default="house",
+    )
     gen_p.add_argument("--profile", choices=sorted(VALID_PROFILES), default=None)
     gen_p.add_argument("--theme", choices=sorted(THEMES), default="oak_cobble")
+    gen_p.add_argument("--material-variant", choices=("canonical", "weathered", "accented", "trimmed"), default="canonical")
     gen_p.add_argument("--width", type=int, default=11)
     gen_p.add_argument("--height", type=int, default=9)
     gen_p.add_argument("--depth", type=int, default=11)
     gen_p.add_argument("--floors", type=int, default=1)
-    gen_p.add_argument("--roof-style", choices=("gable", "pyramid", "flat", "crenellated"), default="gable")
+    gen_p.add_argument(
+        "--roof-style",
+        choices=("gable", "gable_x", "gable_z", "pyramid", "flat", "flat_parapet", "crenellated"),
+        default="gable",
+    )
     gen_p.add_argument("--seed", type=int, default=42)
     gen_p.add_argument("--feasibility", choices=("creative", "survival"), default="survival")
     gen_p.add_argument("--repair", action="store_true", help="Apply opt-in reversible RepairProposal edits")
     gen_p.add_argument("--fixture-dir", type=Path, default=None, help="Authorized retrieval fixture directory")
+    gen_p.add_argument("--checkpoint", type=Path, default=None, help="Explicit ML SafeTensors checkpoint path")
     gen_p.add_argument("--output", type=Path, required=True, help="Output directory for generated build artifacts")
 
     # Phase 2: validate
@@ -83,15 +106,72 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bench_p.add_argument("--output", type=Path, required=True, help="Directory for benchmark report & renders")
 
+    # Phase 3: dry-run experimental planner (NO full training)
+    ml_p = sub.add_parser(
+        "ml-plan",
+        help="Audit compositional synthetic dataset splits and measure Phase 3 candidate CPU dry-run latency (no training).",
+    )
+    ml_p.add_argument("--output", type=Path, default=None, help="Optional directory to write phase3_plan.json & sample renders")
+    ml_p.add_argument("--grid-size", type=int, default=24)
+    ml_p.add_argument("--seeds-per-combo", type=int, default=2)
+
+    # Phase 3: 1-struct & 10-struct overfit sanity gates
+    p3s = sub.add_parser(
+        "phase3-sanity",
+        help="Run 1-structure (>=0.95) and 10-structure (>=0.90) overfit sanity gates on BlueprintUNet3D and RetrievalResidualRefiner.",
+    )
+    p3s.add_argument("--output", type=Path, required=True)
+    p3s.add_argument("--grid-size", type=int, default=24)
+    p3s.add_argument("--max-seconds", type=float, default=120.0)
+    p3s.add_argument("--spatial-priors", action="store_true", help="Enable spec-derived footprint & floor-plane priors")
+    p3s.add_argument("--loss-mode", choices=("v1", "v2", "v2_no_door"), default="v1")
+
+    # Phase 3: controlled ablation suite (A1-A4) on expanded val_comp_ood (48)
+    p3a = sub.add_parser(
+        "phase3-ablation",
+        help="Run controlled Phase 3 single-factor ablations and deterministic prior baselines (test_comp_ood frozen).",
+    )
+    p3a.add_argument("--output", type=Path, required=True)
+    p3a.add_argument("--grid-size", type=int, default=24)
+    p3a.add_argument("--arms", nargs="*", default=None, help="Optional subset of ablation arms to run")
+
+    # Phase 3: Option-A refinement ablation suite (B0-B4 + Refiner + Multi-seed)
+    p3av2 = sub.add_parser(
+        "phase3-ablation-v2",
+        help="Run Option-A refinement single-variable ablation suite (arch_v2, decomposed v3, variation, diversity).",
+    )
+    p3av2.add_argument("--output", type=Path, required=True)
+    p3av2.add_argument("--grid-size", type=int, default=24)
+    p3av2.add_argument("--arms", nargs="*", default=None, help="Optional subset of B-arms / R-arms to run")
+    p3av2.add_argument("--require-gpu", action="store_true", help="Fail closed if CUDA GPU is unavailable")
+
+    # Phase 3: controlled pilot comparison (val_id + val_comp_ood only, test_comp_ood frozen)
+    p3p = sub.add_parser(
+        "phase3-pilot",
+        help="Run matched-budget CPU training pilot and retrieval comparison on val splits (test_comp_ood remains frozen).",
+    )
+    p3p.add_argument("--output", type=Path, required=True)
+    p3p.add_argument("--grid-size", type=int, default=24)
+    p3p.add_argument("--seeds-per-combo", type=int, default=2)
+    p3p.add_argument("--time-budget", type=float, default=135.0)
+    p3p.add_argument("--max-steps", type=int, default=500)
+    p3p.add_argument("--no-frontier", action="store_true", help="Skip FrontierSpatialPolicy (e.g. during fast seed-scaling checks)")
+
     return parser
 
 
 def _default_profile_for_archetype(archetype: str) -> str:
     return {
         "pavilion": "open_pavilion",
+        "open_pavilion": "open_pavilion",
         "bridge": "span_structure",
         "house": "enclosed_building",
         "tower": "enclosed_building",
+        "rect": "enclosed_building",
+        "l_shape": "enclosed_building",
+        "t_shape": "enclosed_building",
+        "courtyard": "enclosed_building",
+        "setback": "enclosed_building",
     }.get(archetype, "enclosed_building")
 
 
@@ -131,15 +211,29 @@ def main(argv: Optional[List[str]] = None) -> int:
             seed=args.seed,
             feasibility_mode=args.feasibility,
         )
+        semantic_validation = None
         if args.mode == "procedural":
             raw_struct = generate_procedural(spec)
-        else:
+        elif args.mode == "retrieval":
             bank = (
                 AuthorizedFixtureBank.from_directory(args.fixture_dir)
                 if args.fixture_dir is not None
                 else None
             )
             raw_struct = generate_retrieval(spec, bank=bank)
+        else:
+            from .ml.realizer import realize_ml_structure
+
+            ml_out = realize_ml_structure(
+                spec,
+                theme_name=args.theme,
+                material_variant=args.material_variant,
+                seed=args.seed,
+                checkpoint_path=args.checkpoint,
+                apply_repairs=False,
+            )
+            semantic_validation = ml_out["semantic_validation"]
+            raw_struct = ml_out["realized_structure"]
 
         gen_id = str(raw_struct.provenance.get("generator_id", args.mode))
         raw_report = validate_structure(raw_struct, profile=profile, strict_modern_export=True)
@@ -147,9 +241,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         active_struct = raw_struct
         active_report = raw_report
         repair_applied = False
+        revert_exact = True
         if args.repair and not raw_report.repair_proposal.is_empty():
             active_struct = raw_report.repair_proposal.apply(raw_struct)
             active_report = validate_structure(active_struct, profile=profile, strict_modern_export=True)
+            reverted = raw_report.repair_proposal.revert(active_struct)
+            revert_exact = bool(
+                reverted.palette == raw_struct.palette
+                and (reverted.blocks == raw_struct.blocks).all()
+            )
             repair_applied = True
 
         plan = plan_construction(
@@ -165,6 +265,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         active_struct.save_npz(out_dir / "structure.npz")
         schem_p = export_sponge_schem(active_struct, out_dir / "structure.schem")
+        lite_p = export_litematic(active_struct, out_dir / "structure.litematic", name=f"AMB_{args.mode}")
         mcf_p = export_mcfunction(plan, out_dir / "plan.mcfunction")
         json_p = export_build_json(active_struct, plan, active_report, out_dir / "bundle.json")
         views_p = render_structure_views(
@@ -184,12 +285,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             "generator_mode": args.mode,
             "generator_id": gen_id,
             "repair_applied": repair_applied,
+            "revert_exact": revert_exact,
+            "semantic_validation": semantic_validation,
             "raw_validation": raw_report.to_dict(),
             "active_validation": active_report.to_dict(),
             "replay": replay,
             "artifacts": {
                 "npz": str(out_dir / "structure.npz"),
                 "schem": str(schem_p),
+                "litematic": str(lite_p),
                 "mcfunction": str(mcf_p),
                 "bundle_json": str(json_p),
                 "views_png": str(views_p),
@@ -228,6 +332,94 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "benchmark":
         report = run_phase2_benchmark(args.output)
         print(json.dumps(report, indent=2))
+        return 0
+
+    if args.command == "ml-plan":
+        from .ml import build_compositional_dataset, format_ml_experiment_plan, realize_semantic_blueprint
+
+        plan = format_ml_experiment_plan(
+            grid_size=args.grid_size,
+            seeds_per_combo=args.seeds_per_combo,
+            measure_timing=True,
+        )
+        if args.output is not None:
+            od = Path(args.output)
+            od.mkdir(parents=True, exist_ok=True)
+            (od / "phase3_plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
+
+            # Export 1 representative ground-truth sample per split (train & val_comp_ood) for inspection
+            ds = build_compositional_dataset(
+                grid_size=args.grid_size,
+                seeds_per_combo=args.seeds_per_combo,
+            )
+            for split_name in ("train", "val_comp_ood"):
+                items = ds.get(split_name, [])
+                if items:
+                    smp = items[0]
+                    st = realize_semantic_blueprint(
+                        smp.roles,
+                        theme_name="oak_cobble",
+                        archetype=smp.spec.footprint_type,
+                        profile=smp.spec.profile,
+                    )
+                    render_structure_views(
+                        st,
+                        od / f"sample_{split_name}.png",
+                        title=f"{split_name}: {smp.spec.footprint_type} / {smp.spec.roof_style} / {smp.spec.floors}F",
+                    )
+
+        print(json.dumps(plan, indent=2))
+        return 0
+
+    if args.command == "phase3-sanity":
+        from .ml.experiments import run_sanity_gates
+
+        res = run_sanity_gates(
+            args.output,
+            grid_size=args.grid_size,
+            max_seconds_per_gate=args.max_seconds,
+            use_spatial_priors=args.spatial_priors,
+            loss_mode=args.loss_mode,
+            include_frontier=False,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "phase3-ablation":
+        from .ml.experiments import run_ablation_suite
+
+        res = run_ablation_suite(
+            args.output,
+            arms=args.arms,
+            grid_size=args.grid_size,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "phase3-ablation-v2":
+        from .ml.experiments import run_refinement_ablation_suite
+
+        res = run_refinement_ablation_suite(
+            args.output,
+            arms=args.arms,
+            grid_size=args.grid_size,
+            require_gpu=args.require_gpu,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "phase3-pilot":
+        from .ml.experiments import run_pilot_comparison
+
+        res = run_pilot_comparison(
+            args.output,
+            seeds_per_combo=args.seeds_per_combo,
+            grid_size=args.grid_size,
+            time_budget_s=args.time_budget,
+            max_steps=args.max_steps,
+            run_frontier=not args.no_frontier,
+        )
+        print(json.dumps(res, indent=2))
         return 0
 
     parser.error(f"Unknown command {args.command}")

@@ -167,3 +167,9 @@ src/*.egg-info/
 
 # Local agent workspace
 .agents/
+
+# Local-only logs/roadmap/planning docs excluded from git commits
+docs/gemini.txt
+docs/PROGRESS_V2.md
+docs/ROADMAP_V2.md
+docs/amb_problem_and_solution.md

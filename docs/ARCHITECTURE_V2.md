@@ -1,7 +1,7 @@
 # AMB V2 Architecture
 
-**Status:** Approved Design (Phase 0 Consolidated Baseline)  
-**Scope:** Offline structure design, validation, deterministic construction planning, visualization, and Minecraft export; decoupled interface preserved for future live agents.
+**Status:** Approved Design (Phase 4A Realization Integrated)  
+**Scope:** Offline structure design, validation, deterministic semantic-to-Minecraft realization, construction planning, visualization, and Minecraft export; decoupled interface preserved for future live agents.
 
 ## 1. Core Design Principle
 
@@ -16,12 +16,12 @@ During Phase 0, the working V1 package (`data/`, `models/`, `training/`, `infere
 
 - `schema.py` — `CanonicalStructure`, `SemanticView`, `BuildAction`, `BuildPlan`, `RepairProposal`, and explicit `legacy:<id>:<data>` / `Role.UNKNOWN` definitions.
 - `ingest.py` — NBT header-sniffing parser (`nbtlib` + `litemapy`), bounded resource limits, legacy `(id, data)` migration with warning logs, air-trimming, deduplication, and plain JSONL manifests (`train`/`val`/`test`).
-- `validate.py` — 3-tier validation engine and diff-based, opt-in reversible repairs.
+- `validate.py` — 3-tier validation engine, localized disconnected-fragment diagnostics (`analyze_disconnected_fragments`), and diff-based, opt-in reversible repairs (`RepairProposal` Rules 1–5).
 - `planner.py` — Converts any validated structure into an ordered `BuildPlan` (`BuildAction[]`) + exact empty-world replay verifier.
-- `baselines.py` — Independent `procedural` generator (parametric archetypes) and `retrieval` generator (metadata + geometric similarity + rotation/palette adaptation).
-- `export.py` — Exporters for `.schem`, `.mcfunction`, JSON, and headless multi-view PNG contact sheets.
-- `cli.py` — Single entrypoint for ingestion, inspection, baseline runs, validation, training, evaluation, and export.
-- *(Phase 3)* `models/` & `training/` — Experimental ML generators and held-out rollout evaluator.
+- `baselines.py` — Independent `procedural` generator (parametric archetypes / `THEMES`) and `retrieval` generator (metadata + geometric similarity + rotation/palette adaptation).
+- `export.py` — Exporters for `.schem`, `.litematic`, `.mcfunction`, JSON, and headless multi-view & multi-style PNG contact sheets.
+- `cli.py` — Single entrypoint (`audit`, `generate --mode procedural|retrieval|ml`, `validate`, `benchmark`, ML experiment commands).
+- `ml/` — Factorized compositional dataset & spec-prior pipeline (`synth_data.py`), neural candidates `BlueprintUNet3D` / `RetrievalResidualRefiner` / paused `FrontierSpatialPolicy` (`candidates.py`), pre-realizer & opening/OOD diagnostics (`diagnostics.py`), AMP training & experiment runners (`trainer.py`, `experiments.py`), and the Phase 4A deterministic realization & validation pipeline (`realizer.py`, default frozen `B4`).
 
 Storage remains simple: compressed NumPy `.npz` structures and plain JSONL manifests. No databases, vector stores, or web services are introduced unless scale benchmarks justify them.
 
@@ -37,7 +37,7 @@ Preserves source fidelity without silently guessing or discarding block data:
 ### Derived View: `SemanticView`
 A regenerable, explicitly lossy projection computed from `CanonicalStructure` for retrieval indexing, ML training, and Tier-2 validation:
 - Channels: `role` (`AIR, FOUNDATION, FLOOR, WALL, PILLAR, ROOF, WINDOW, DOOR, STAIR, WATERLOGGED_STRUCT, FLUID, DECOR, UNKNOWN`), `orientation`, `material_group`, and flags (`is_waterlogged`, `is_uncertain_role`).
-- When editing or retrieving real builds, untouched voxels keep their exact `CanonicalStructure` palette index. When synthesizing new builds from semantic output, a deterministic state realizer computes stair `facing`/`half`/`shape` and paired door halves from local geometry.
+- When editing or retrieving real builds, untouched voxels keep their exact `CanonicalStructure` palette index. When synthesizing new builds from semantic output, `ml/realizer.py` computes D4-equivariant roof/interior stair `facing`/`half`/`shape` (`straight`, `inner_left`, `inner_right`, `outer_left`, `outer_right`), axial pillar orientation (`axis=x|y|z`), 4-way pane/bar connectivity (`north/east/south/west`, `waterlogged=false`), paired door `facing`/`half`/`hinge`, and ground/hanging decor deterministically for a given `(spec, ThemePalette, material_variant, seed)` while preserving predicted geometry and mapping `SemanticRole.UNKNOWN` explicitly to `unknown:semantic_role*`.
 
 ## 4. Three-Tier Validation & Reversible Repairs
 
@@ -46,7 +46,7 @@ Validation never conflates physics/syntax errors with house-specific aesthetics:
 2. **Tier 2 (Profile-Specific Architectural Constraints):** Selected by target archetype (`enclosed_building` requires walkable cavity, entrance, overhead cover, ground support; `span_structure` allows open spans anchored at piers; `open_pavilion` waives wall enclosure; `freeform_fantasy` allows floating islands; `unspecified` enforces Tier 1 only).
 3. **Tier 3 (Advisory Quality Scores):** Non-blocking metrics (symmetry, lighting, window/wall rhythm, material coherence, novelty distance).
 
-Auto-repair is opt-in and emits an inspectable, reversible `RepairProposal` diff list (`(x, y, z, old_state, new_state, rule_id, reason)`). Evaluation always logs **raw pre-repair** metrics separately from **post-repair** metrics.
+Auto-repair is opt-in and emits an inspectable, reversible `RepairProposal` diff list (`(x, y, z, old_state, new_state, rule_id, reason)`), including strictly bounded pruning (`FLOATING_FRAGMENT_PRUNE`, `<= 4` voxels and `<= 2%` mass when a `>= 90%` grounded main structure exists) so localized fragment artifacts are fixed cleanly without concealing major structural collapses. Phase 4A ML pipelines always log **raw semantic validation**, **realized structure validation**, and **post-repair validation** strictly separately.
 
 ## 5. Independent Generation Modes & Evaluation
 

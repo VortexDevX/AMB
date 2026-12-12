@@ -150,8 +150,8 @@ def validate_tier1(struct: CanonicalStructure, strict_modern_export: bool = Fals
     for idx, st in enumerate(struct.palette):
         if not validate_block_state_syntax(st):
             errors.append(f"invalid block state syntax at palette[{idx}]: {st!r}")
-        elif strict_modern_export and st.startswith("legacy:"):
-            errors.append(f"unmapped legacy state incompatible with modern export: {st}")
+        elif strict_modern_export and st.startswith(("legacy:", "unknown:")):
+            errors.append(f"unmapped state incompatible with modern export: {st}")
 
     # Multi-block cell bounds and bidirectional door-half pairing
     w, h, d = struct.shape
@@ -206,6 +206,61 @@ def _connected_components_6(occ: np.ndarray) -> List[List[Tuple[int, int, int]]]
                     q.append((nx, ny, nz))
         comps.append(comp)
     return comps
+
+
+def analyze_disconnected_fragments(
+    struct: CanonicalStructure,
+    sv: SemanticView,
+    max_fragment_size: int = 4,
+    min_main_grounded_ratio: float = 0.90,
+    max_fragment_ratio: float = 0.02,
+) -> Dict[str, Any]:
+    """Inspect 6-connected floating fragments relative to the grounded main structure."""
+    occ = struct.blocks > 0
+    nz = max(1, int(struct.non_air_count))
+    comps = _connected_components_6(occ) if np.any(occ) else []
+    grounded = [c for c in comps if any(y == 0 for _, y, _ in c)]
+    floating = [c for c in comps if not any(y == 0 for _, y, _ in c)]
+    main_comp = max(grounded, key=len) if grounded else []
+    main_set = set(main_comp)
+    main_ratio = len(main_comp) / nz
+
+    fragments: List[Dict[str, Any]] = []
+    for c in floating:
+        roles = Counter(SemanticRole(int(sv.role[p])).name for p in c)
+        adj26 = any(
+            (x + dx, y + dy, z + dz) in main_set
+            for (x, y, z) in c
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            for dz in (-1, 0, 1)
+        )
+        has_door = any("_door" in struct.block_state_at(x, y, z) for x, y, z in c)
+        repairable = (
+            bool(grounded)
+            and main_ratio >= min_main_grounded_ratio
+            and len(c) <= max_fragment_size
+            and (len(c) / nz) <= max_fragment_ratio
+            and not has_door
+        )
+        fragments.append(
+            {
+                "size": len(c),
+                "roles": dict(roles),
+                "adj26_to_main": bool(adj26),
+                "has_door": has_door,
+                "repairable": repairable,
+                "coords": c,
+            }
+        )
+
+    return {
+        "component_count_6": len(comps),
+        "main_grounded_ratio": round(main_ratio, 6),
+        "floating_fragment_count": len(floating),
+        "floating_total_voxels": sum(len(c) for c in floating),
+        "fragments": fragments,
+    }
 
 
 def check_survival_feasibility(struct: CanonicalStructure) -> List[str]:
@@ -268,12 +323,9 @@ def check_survival_feasibility(struct: CanonicalStructure) -> List[str]:
     return issues
 
 
-def _interior_walkable_analysis(
-    struct: CanonicalStructure, sv: SemanticView
-) -> Dict[str, Any]:
+def compute_interior_walkable_metrics(occ: np.ndarray) -> Dict[str, Any]:
     """Identify exterior-unreachable vs enclosed walkable cavities and overhead roof coverage."""
-    w, h, d = struct.shape
-    occ = struct.blocks > 0
+    w, h, d = occ.shape
     air = ~occ
 
     # Flood exterior air from outer side boundaries (x in {0, w-1}, z in {0, d-1}, y == h-1)
@@ -297,8 +349,6 @@ def _interior_walkable_analysis(
                 ext[x, h - 1, z] = True
                 q.append((x, h - 1, z))
 
-    # Treat DOOR voxels as passable openings during air flood? NO — wait:
-    # We WANT closed door voxels to count as separating interior from exterior so enclosed interiors are detected!
     while q:
         x, y, z = q.popleft()
         for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
@@ -345,26 +395,47 @@ def _interior_walkable_analysis(
     }
 
 
-def validate_tier2(
-    struct: CanonicalStructure, sv: SemanticView, profile: str
+def _interior_walkable_analysis(
+    struct: CanonicalStructure, sv: SemanticView
+) -> Dict[str, Any]:
+    """Identify exterior-unreachable vs enclosed walkable cavities and overhead roof coverage."""
+    return compute_interior_walkable_metrics(struct.blocks > 0)
+
+
+def has_perimeter_open_entrance(occ: np.ndarray) -> bool:
+    """Return True when a ground-level perimeter wall has a >=2-high solid-floored open doorway."""
+    w, h, d = occ.shape
+    for y in range(1, min(3, max(2, h - 2))):
+        for x in (0, w - 1):
+            for z in range(1, d - 1):
+                if not occ[x, y, z] and not occ[x, y + 1, z] and occ[x, y - 1, z]:
+                    return True
+        for z in (0, d - 1):
+            for x in range(1, w - 1):
+                if not occ[x, y, z] and not occ[x, y + 1, z] and occ[x, y - 1, z]:
+                    return True
+    return False
+
+
+def validate_occupancy_profile(
+    occ: np.ndarray, profile: str, has_door: bool
 ) -> List[str]:
-    """Evaluate profile-specific Tier-2 architectural constraints."""
+    """Shared profile-specific geometric Tier-2 checks for both semantic and realized grids."""
     if profile not in VALID_PROFILES:
         raise ValueError(f"unknown validation profile {profile!r}")
     if profile == "unspecified":
         return []
 
     errors: List[str] = []
-    w, h, d = struct.shape
-    occ = struct.blocks > 0
-    nz_count = struct.non_air_count
+    w, h, d = occ.shape
+    nz_count = int(np.count_nonzero(occ))
 
     if profile == "freeform_fantasy":
         if nz_count < 10:
             errors.append(f"freeform_fantasy structure too sparse ({nz_count} < 10 blocks)")
         return errors
 
-    comps = _connected_components_6(occ)
+    comps = _connected_components_6(occ) if nz_count > 0 else []
     grounded_comps = [c for c in comps if any(y == 0 for _, y, _ in c)]
     grounded_blocks = sum(len(c) for c in grounded_comps)
     floating_comps = [c for c in comps if not any(y == 0 for _, y, _ in c)]
@@ -376,40 +447,25 @@ def validate_tier2(
             errors.append(
                 f"enclosed_building has {len(floating_comps)} floating disconnected component(s)"
             )
-        cav = _interior_walkable_analysis(struct, sv)
+        cav = compute_interior_walkable_metrics(occ)
         if cav["walkable_columns"] <= 0:
             errors.append("enclosed_building lacks a >=2-block-tall walkable interior space")
         if cav["walkable_columns"] > 0 and cav["roof_coverage_ratio"] < 0.60:
             errors.append(
                 f"enclosed_building overhead roof coverage {cav['roof_coverage_ratio']:.2f} < 0.60"
             )
-        # Check for door or ground-level 2-high exterior entrance
-        has_door = bool(np.any(sv.role == int(SemanticRole.DOOR)))
-        if not has_door:
-            has_open_entry = False
-            for y in range(1, max(2, h - 2)):
-                for x in (0, w - 1):
-                    for z in range(1, d - 1):
-                        if not occ[x, y, z] and not occ[x, y + 1, z] and occ[x, y - 1, z]:
-                            has_open_entry = True
-                for z in (0, d - 1):
-                    for x in range(1, w - 1):
-                        if not occ[x, y, z] and not occ[x, y + 1, z] and occ[x, y - 1, z]:
-                            has_open_entry = True
-            if not has_open_entry:
-                errors.append("enclosed_building has no door or 2-high ground entrance")
+        if not has_door and not has_perimeter_open_entrance(occ):
+            errors.append("enclosed_building has no door or 2-high ground entrance")
         return errors
 
     if profile == "open_pavilion":
         if not grounded_comps or (grounded_blocks / max(1, nz_count)) < 0.85:
             errors.append("open_pavilion lacks grounded supports at y=0")
-        # Canopy coverage over upper footprint
         upper_y = max(2, h // 2)
         canopy = np.any(occ[:, upper_y:, :], axis=1)
         canopy_ratio = float(np.count_nonzero(canopy)) / max(1, w * d)
         if canopy_ratio < 0.30:
             errors.append(f"open_pavilion roof canopy coverage {canopy_ratio:.2f} < 0.30")
-        # Check at least one walkable sheltered column (>=2 air blocks below roof above base floor)
         sheltered = 0
         for x in range(w):
             for z in range(d):
@@ -424,18 +480,15 @@ def validate_tier2(
         return errors
 
     if profile == "span_structure":
-        # Grounded piers (>=2 separate ground-contact footprint patches or 2 opposite edges)
         if len(comps) > 1 and (max(len(c) for c in comps) / max(1, nz_count)) < 0.90:
             errors.append("span_structure deck/piers are disconnected")
         ground_occ = occ[:, 0, :]
         g_patches = _connected_components_6(ground_occ[:, None, :])
         if len(g_patches) < 2:
-            # Check if single wide base spans all the way across (still valid foundation/causeway if spanning end-to-end)
             x_span = bool(np.any(occ[0, :, :]) and np.any(occ[-1, :, :]))
             z_span = bool(np.any(occ[:, :, 0]) and np.any(occ[:, :, -1]))
             if not (x_span or z_span):
                 errors.append("span_structure requires >=2 grounded piers or end-to-end abutments")
-        # Verify continuous 6-connected span connecting X=0..X=W-1 or Z=0..Z=D-1
         x_connected = any(
             any(x == 0 for x, _, _ in c) and any(x == w - 1 for x, _, _ in c)
             for c in grounded_comps
@@ -449,6 +502,14 @@ def validate_tier2(
         return errors
 
     return errors
+
+
+def validate_tier2(
+    struct: CanonicalStructure, sv: SemanticView, profile: str
+) -> List[str]:
+    """Evaluate profile-specific Tier-2 architectural constraints."""
+    has_door = bool(np.any(sv.role == int(SemanticRole.DOOR)))
+    return validate_occupancy_profile(struct.blocks > 0, profile=profile, has_door=has_door)
 
 
 def compute_tier3_scores(
@@ -695,6 +756,35 @@ def propose_repairs(
                 )
             )
             planned_coords.add((cx, 1, cz))
+
+    # Rule 5: Localized pruning for tiny (<= 4 voxels, <= 2% mass) non-door floating fragments
+    # only when a >=90% grounded main component exists (never conceals major collapses).
+    if profile in ("enclosed_building", "open_pavilion", "span_structure"):
+        frag_info = analyze_disconnected_fragments(struct, sv)
+        for frag in frag_info["fragments"]:
+            if not frag["repairable"]:
+                continue
+            coords = frag["coords"]
+            if any(c in planned_coords for c in coords):
+                continue
+            role_desc = ", ".join(f"{k}:{v}" for k, v in sorted(frag["roles"].items()))
+            for fx, fy, fz in coords:
+                old_st = struct.block_state_at(fx, fy, fz)
+                edits.append(
+                    RepairEdit(
+                        x=fx,
+                        y=fy,
+                        z=fz,
+                        old_state=old_st,
+                        new_state="minecraft:air",
+                        rule_id="FLOATING_FRAGMENT_PRUNE",
+                        reason=(
+                            f"Remove {frag['size']}-voxel disconnected floating fragment "
+                            f"({role_desc}; adj26_to_main={frag['adj26_to_main']})"
+                        ),
+                    )
+                )
+                planned_coords.add((fx, fy, fz))
 
     return RepairProposal(edits=edits, applied=False)
 

@@ -14,7 +14,7 @@ import numpy as np
 from nbtlib.tag import ByteArray, Compound, Int, IntArray, List as NbtList, Short
 
 from .curate import ROLE_RGB, _orthographic_projection_rgb
-from .palette import normalize_modern_block_state, project_semantic_view
+from .palette import normalize_modern_block_state, parse_block_state, project_semantic_view
 from .schema import BuildPlan, CanonicalStructure, SemanticRole, ValidationReport
 
 
@@ -72,6 +72,7 @@ def export_sponge_schem(struct: CanonicalStructure, out_path: str | Path) -> Pat
             "PaletteMax": Int(len(struct.palette)),
             "Palette": pal_comp,
             "BlockData": ByteArray(bdata),
+            "Entities": NbtList[Compound]([]),
             "BlockEntities": be_list,
         }
     )
@@ -292,5 +293,177 @@ def render_construction_sequence(
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=130)
+    plt.close(fig)
+    return out
+
+
+_MATERIAL_RGB_RULES: Tuple[Tuple[Tuple[str, ...], Tuple[float, float, float]], ...] = (
+    (("white_terracotta", "quartz_block", "smooth_quartz", "chiseled_quartz"), (0.91, 0.89, 0.85)),
+    (("red_sandstone", "terracotta", "red_terracotta"), (0.72, 0.37, 0.25)),
+    (("brown_terracotta",), (0.45, 0.30, 0.22)),
+    (("sandstone", "cut_sandstone", "smooth_sandstone"), (0.85, 0.78, 0.56)),
+    (("dark_prismarine",), (0.18, 0.38, 0.36)),
+    (("prismarine", "cyan_stained_glass"), (0.28, 0.66, 0.62)),
+    (("nether_brick",), (0.27, 0.16, 0.18)),
+    (("mossy_cobblestone", "mossy_stone_bricks"), (0.42, 0.52, 0.39)),
+    (("stone_bricks", "cracked_stone_bricks", "cobblestone"), (0.53, 0.54, 0.56)),
+    (("bricks",), (0.67, 0.34, 0.27)),
+    (("dark_oak",), (0.31, 0.21, 0.13)),
+    (("spruce",), (0.44, 0.31, 0.19)),
+    (("birch",), (0.82, 0.75, 0.56)),
+    (("acacia",), (0.72, 0.41, 0.24)),
+    (("oak",), (0.67, 0.53, 0.33)),
+    (("soul_lantern", "sea_lantern"), (0.50, 0.86, 0.88)),
+    (("lantern", "torch", "end_rod", "glowstone"), (0.98, 0.82, 0.32)),
+    (("iron_bars",), (0.38, 0.42, 0.46)),
+    (("light_blue_stained_glass",), (0.55, 0.78, 0.94)),
+    (("light_gray_stained_glass",), (0.68, 0.72, 0.75)),
+    (("glass",), (0.76, 0.89, 0.96)),
+    (("water",), (0.24, 0.49, 0.86)),
+    (("grass_block",), (0.38, 0.65, 0.29)),
+    (("dirt",), (0.49, 0.36, 0.24)),
+    (("unknown:",), (0.92, 0.20, 0.68)),
+)
+
+
+def _material_rgb_for_state(state: str) -> Tuple[float, float, float]:
+    """Map a Minecraft block state string to a recognizable material RGB color."""
+    if state == "minecraft:air":
+        return (1.0, 1.0, 1.0)
+    if state.startswith("unknown:"):
+        return (0.92, 0.20, 0.68)
+    base, _ = parse_block_state(state)
+    short = base.split(":", 1)[-1]
+    for tokens, rgb in _MATERIAL_RGB_RULES:
+        if any(tok in short for tok in tokens):
+            if short.endswith("_door"):
+                return (round(rgb[0] * 0.72, 3), round(rgb[1] * 0.72, 3), round(rgb[2] * 0.72, 3))
+            return rgb
+    return (0.62, 0.62, 0.64)
+
+
+def _orthographic_material_rgb(struct: CanonicalStructure, view: str = "front") -> np.ndarray:
+    """Render an orthographic (front | side | top) true-material RGB projection with depth shading."""
+    blocks = struct.blocks
+    w, h, d = blocks.shape
+    pal_rgb = np.array([_material_rgb_for_state(st) for st in struct.palette], dtype=np.float32)
+
+    if view == "front":
+        img = np.ones((h, w, 3), dtype=np.float32) * 0.97
+        for y in range(h):
+            for x in range(w):
+                nz = np.where(blocks[x, y, :] > 0)[0]
+                if nz.size > 0:
+                    z = int(nz[0])
+                    shade = 0.74 + 0.26 * (1.0 - z / max(1, d - 1))
+                    img[h - 1 - y, x] = np.clip(pal_rgb[int(blocks[x, y, z])] * shade, 0.0, 1.0)
+        return img
+
+    if view == "side":
+        img = np.ones((h, d, 3), dtype=np.float32) * 0.97
+        for y in range(h):
+            for z in range(d):
+                nx = np.where(blocks[:, y, z] > 0)[0]
+                if nx.size > 0:
+                    x = int(nx[0])
+                    shade = 0.74 + 0.26 * (1.0 - x / max(1, w - 1))
+                    img[h - 1 - y, z] = np.clip(pal_rgb[int(blocks[x, y, z])] * shade, 0.0, 1.0)
+        return img
+
+    # top view (X-Z, highest Y on top)
+    img = np.ones((d, w, 3), dtype=np.float32) * 0.97
+    for z in range(d):
+        for x in range(w):
+            ny = np.where(blocks[x, :, z] > 0)[0]
+            if ny.size > 0:
+                y = int(ny[-1])
+                shade = 0.72 + 0.28 * (y / max(1, h - 1))
+                img[z, x] = np.clip(pal_rgb[int(blocks[x, y, z])] * shade, 0.0, 1.0)
+    return img
+
+
+def export_litematic(
+    struct: CanonicalStructure,
+    out_path: str | Path,
+    *,
+    name: str = "AMB_V2_Structure",
+    author: str = "AMB_V2",
+) -> Path:
+    """Export CanonicalStructure as a Minecraft Litematica (.litematic) file."""
+    import litemapy
+
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    w, h, d = struct.shape
+
+    for st in struct.palette:
+        if st.startswith(("legacy:", "unknown:")):
+            raise ValueError(f"Cannot export unmapped state to .litematic: {st!r}")
+
+    pal_states = [None]
+    for st in struct.palette[1:]:
+        base, props = parse_block_state(st)
+        pal_states.append(litemapy.BlockState(base, **props))
+
+    reg = litemapy.Region(0, 0, 0, w, h, d)
+    xs, ys, zs = np.where(struct.blocks > 0)
+    for x, y, z in zip(xs.tolist(), ys.tolist(), zs.tolist()):
+        reg[x, y, z] = pal_states[int(struct.blocks[x, y, z])]
+
+    schem = reg.as_schematic(
+        name=name,
+        author=author,
+        description="Exported by AMB V2 deterministic realization pipeline",
+        mc_version=int(struct.data_version or 3465),
+    )
+    schem.save(str(out))
+    return out
+
+
+def render_multi_style_comparison(
+    role_grid: np.ndarray,
+    realized_by_style: Dict[str, CanonicalStructure],
+    out_path: str | Path,
+    *,
+    title: str = "AMB V2 Phase 4A — Semantic Blueprint vs Realized Material Styles",
+) -> Path:
+    """Render side-by-side Semantic Blueprint and multiple realized material styles (Front & Top)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    coords = np.argwhere(role_grid != int(SemanticRole.AIR))
+    if len(coords) > 0:
+        mins = coords.min(axis=0)
+        maxs = coords.max(axis=0)
+        cropped_roles = role_grid[mins[0] : maxs[0] + 1, mins[1] : maxs[1] + 1, mins[2] : maxs[2] + 1]
+    else:
+        cropped_roles = role_grid
+
+    cols = 1 + len(realized_by_style)
+    fig, axes = plt.subplots(2, cols, figsize=(3.4 * cols, 7.0), dpi=150, squeeze=False)
+    fig.suptitle(title, fontsize=11.5, fontweight="bold")
+
+    axes[0][0].imshow(_orthographic_projection_rgb(cropped_roles, "front"), interpolation="nearest")
+    axes[0][0].set_title("Semantic Blueprint\nFront (X-Y)", fontsize=9)
+    axes[1][0].imshow(_orthographic_projection_rgb(cropped_roles, "top"), interpolation="nearest")
+    axes[1][0].set_title("Top Plan (X-Z)", fontsize=9)
+
+    for c_idx, (style_name, struct) in enumerate(realized_by_style.items(), start=1):
+        axes[0][c_idx].imshow(_orthographic_material_rgb(struct, "front"), interpolation="nearest")
+        axes[0][c_idx].set_title(f"{style_name}\nFront (Materials)", fontsize=9)
+        axes[1][c_idx].imshow(_orthographic_material_rgb(struct, "top"), interpolation="nearest")
+        axes[1][c_idx].set_title("Top (Materials)", fontsize=9)
+
+    for r in range(2):
+        for c in range(cols):
+            axes[r][c].set_xticks([])
+            axes[r][c].set_yticks([])
+
+    plt.tight_layout(rect=(0.0, 0.02, 1.0, 0.93), h_pad=1.6)
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150)
     plt.close(fig)
     return out
